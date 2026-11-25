@@ -1,0 +1,6 @@
+{
+  "name": "Yayıncı Arenası — Chat vs Yayıncı 3D",
+  "description": "TikTok canlı yayın beğenileri, yorumları ve hediyeleriyle yönetilen komik ve karikatürize 3D hayatta kalma arena oyunu.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
