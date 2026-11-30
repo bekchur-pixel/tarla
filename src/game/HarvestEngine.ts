@@ -1,3 +1,8 @@
+import { createVillageMosque } from './villageMosque';
+import { FIELD_HALF, FIELD_BOUNDS, FARM_CAMERA_TARGET_Z, COOP, outsideCoop, farmCameraPosition } from './farmLayout';
+import { ChickenFlockEvent, FLOCK_CATCH_POINTS } from './chickenFlock';
+import { applyChatBoost, type ChatBoostState } from './chatBoost';
+import { isRoseGift, isRosaGift, isTeaGift, farmSpeedMultiplier, GIFT_BOOST_SECONDS } from './gifts';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type {
@@ -19,9 +24,13 @@ import {
   type FarmerRig,
 } from './harvestModels';
 import { soundEngine } from './soundEngine';
+import { isJoinCommand } from './chatCommands';
+import { GoldenChickenEvent, CHICKEN_CATCH_POINTS } from './goldenChicken';
+import { createGoldenChicken, disposeChickenObject, type ChickenRig } from './chickenModels';
+import { CrazyTractorEvent, TRACTOR_HIT_PENALTY } from './crazyTractor';
+import { createCrazyTractor, type TractorRig } from './tractorModels';
 
-const FIELD_HALF = 21.5; // 43m x 43m enlarged square field
-const GRID_N = 34; // 34 x 34 = 1,156 pixel wheat plots
+const GRID_N = 34; // Preserve wheat spacing when extending the terrain
 const CELL_SIZE = (FIELD_HALF * 2 - 1.8) / GRID_N;
 const BASE_FARMER_SPEED = 4.5;
 
@@ -77,10 +86,23 @@ interface FarmerActor {
   likes: number;
   roseStacks: number;
   roseTimer: number;
+  teaTimer: number;
+  roseBoostTimer?:number;
+  rosaTimer?:number;
   likeStacks: number;
   likeTimer: number;
+  chatStacks?:number;
+  chatTimer?:number;
+  lastBoostChatAt?:number;
+  recentBoostChats?:string[];
   badgeDirty: boolean;
   badgeRoseDrawn: number;
+  chickenDashTimer: number;
+  tractorTossTimer: number;
+  tossFromX: number;
+  tossFromZ: number;
+  tossToX: number;
+  tossToZ: number;
 }
 
 interface FloatingText {
@@ -143,12 +165,27 @@ export class HarvestEngine {
   private skyColor = new THREE.Color(0xbae6fd);
 
   private farmers: FarmerActor[] = [];
+  private inactiveFarmers = new Map<string, HarvestLeaderboardEntry>();
+  private flockEvent = new ChickenFlockEvent();
+  private flockRigs = new Map<number, ChickenRig>();
+  private chickenEvent = new GoldenChickenEvent();
+  private tractorEvent = new CrazyTractorEvent();
+  private tractorRig: TractorRig | null = null;
+  private landingHay: { root: THREE.Group; life: number }[] = [];
+  private tractorSmoke: THREE.Group | null = null;
+  private chickenRig: ChickenRig | null = null;
+  private chickenCrown: THREE.Group | null = null;
+  private chickenCrownOwner: number | null = null;
+  private eggMeshes = new Map<number, THREE.Mesh>();
+  private eggGeometry = new THREE.SphereGeometry(0.32, 10, 8);
+  private eggMaterial = new THREE.MeshStandardMaterial({ color: 0xfde047, metalness: 0.7, roughness: 0.25, emissive: 0x854d0e, emissiveIntensity: 0.4 });
   private particles: ChaffParticle[] = [];
   private popups: FloatingText[] = [];
   private sharedBoxGeo = new THREE.BoxGeometry(0.14, 0.14, 0.14);
   private particleMats = new Map<number, THREE.MeshBasicMaterial>();
 
   private totalWheatHarvested = 0;
+  private roseAlert?: { id: string; username: string; kind?: 'rose' | 'tea' | 'rosa' };
   private totalRoses = 0;
   private totalLikes = 0;
 
@@ -200,11 +237,8 @@ export class HarvestEngine {
 
     const width = Math.max(1, this.container.clientWidth);
     const height = Math.max(1, this.container.clientHeight);
-    const isNarrow = width / Math.max(1, height) < 0.85;
     this.camera = new THREE.PerspectiveCamera(50, width / height, 0.5, 260);
-    this.camera.position.set(0, isNarrow ? 62 : 38, isNarrow ? 42 : 30);
-    this.currentLookAt.set(0, 0, isNarrow ? -4.5 : -1.8);
-    this.camera.lookAt(this.currentLookAt);
+    this.updateCamera(0);
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
@@ -276,66 +310,18 @@ export class HarvestEngine {
 
     // Large Square Tilled Soil Field
     const soilTex = createPixelSoilTexture(maxAniso);
-    const fieldSize = FIELD_HALF * 2;
+    const fieldWidth = FIELD_BOUNDS.right - FIELD_BOUNDS.left;
+    const fieldDepth = FIELD_BOUNDS.front - FIELD_BOUNDS.back;
     const field = new THREE.Mesh(
-      new THREE.BoxGeometry(fieldSize, 0.24, fieldSize),
+      new THREE.BoxGeometry(fieldWidth, 0.24, fieldDepth),
       new THREE.MeshStandardMaterial({
         map: soilTex,
         roughness: 0.95,
       }),
     );
-    field.position.y = -0.12;
+    field.position.set((FIELD_BOUNDS.left + FIELD_BOUNDS.right) / 2, -0.12, (FIELD_BOUNDS.back + FIELD_BOUNDS.front) / 2);
     field.receiveShadow = true;
     this.scene.add(field);
-
-    // Timber border curb around the square field
-    const postMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.9 });
-    const railMat = new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.88 });
-    const fenceOffset = FIELD_HALF + 0.45;
-    const span = fenceOffset * 2;
-
-    // 4 continuous horizontal split rails on all 4 sides
-    const sides: Array<{ x: number; z: number; rotY: number }> = [
-      { x: 0, z: -fenceOffset, rotY: 0 },
-      { x: 0, z: fenceOffset, rotY: 0 },
-      { x: -fenceOffset, z: 0, rotY: Math.PI / 2 },
-      { x: fenceOffset, z: 0, rotY: Math.PI / 2 },
-    ];
-
-    for (const side of sides) {
-      const topRail = new THREE.Mesh(new THREE.BoxGeometry(span, 0.14, 0.14), railMat);
-      topRail.position.set(side.x, 0.78, side.z);
-      topRail.rotation.y = side.rotY;
-      topRail.castShadow = true;
-
-      const lowRail = new THREE.Mesh(new THREE.BoxGeometry(span, 0.12, 0.12), railMat);
-      lowRail.position.set(side.x, 0.38, side.z);
-      lowRail.rotation.y = side.rotY;
-      lowRail.castShadow = true;
-      this.scene.add(topRail, lowRail);
-    }
-
-    // Fence posts along each side
-    const postsPerSide = 11;
-    for (let i = 0; i < postsPerSide; i++) {
-      const t = -fenceOffset + (i / (postsPerSide - 1)) * span;
-      const corners: Array<[number, number]> = [
-        [t, -fenceOffset],
-        [t, fenceOffset],
-        [-fenceOffset, t],
-        [fenceOffset, t],
-      ];
-      for (const [px, pz] of corners) {
-        if (i === 0 || i === postsPerSide - 1) {
-          // Corner posts once
-          if (px !== -fenceOffset && px !== fenceOffset) continue;
-        }
-        const post = new THREE.Mesh(new THREE.BoxGeometry(0.24, 1.05, 0.24), postMat);
-        post.position.set(px, 0.5, pz);
-        post.castShadow = true;
-        this.scene.add(post);
-      }
-    }
 
     // Pixel hay bales & trees around the exterior perimeter
     const baleCoords: Array<[number, number, number]> = [
@@ -347,12 +333,12 @@ export class HarvestEngine {
     ];
     for (const [bx, bz, rot] of baleCoords) {
       const bale = createHayBaleModel();
-      bale.position.set(bx, 0, bz);
+      bale.position.set(bx < -FIELD_HALF ? bx - 7 : bx > FIELD_HALF ? bx + 7 : bx, 0, bz < -FIELD_HALF ? bz - 3 : bz > FIELD_HALF ? bz + 8 : bz);
       bale.rotation.y = rot;
       this.scene.add(bale);
     }
 
-    // Cozy pixel village house on the upper green meadow
+    // Farm coop and colorful cottages on the meadow beyond the back edge.
     const houseConfigs: Array<{
       x: number;
       z: number;
@@ -361,7 +347,9 @@ export class HarvestEngine {
       wall: number;
       scale: number;
     }> = [
-      { x: -12.5, z: -FIELD_HALF - 3.6, rotY: 0.25, roof: 0xc2410c, wall: 0xfef3c7, scale: 1.18 },
+      { x: COOP.x, z: COOP.z, rotY: 0.25, roof: 0xc2410c, wall: 0xfef3c7, scale: 1.18 },
+      { x: 2, z: -32, rotY: -0.22, roof: 0x256d85, wall: 0xf5d0a9, scale: 1.08 },
+      { x: 16, z: -32.5, rotY: 0.4, roof: 0x7c3f58, wall: 0xd9e4b0, scale: 0.98 },
     ];
     for (const cfg of houseConfigs) {
       const house = createPixelVillageHouseModel(cfg.roof, cfg.wall);
@@ -371,10 +359,72 @@ export class HarvestEngine {
       this.scene.add(house);
     }
 
+    const mosque = createVillageMosque();
+    mosque.position.set(-24, 0, -32.4);
+    mosque.scale.setScalar(1.2);
+    mosque.rotation.y = THREE.MathUtils.degToRad(10);
+    this.scene.add(mosque);
+
+    // A sandy village lane follows the grass edge, with paths to every door.
+    const roadMaterial = new THREE.MeshStandardMaterial({ color: 0xbfa47b, roughness: 1 });
+    const gravelMaterial = new THREE.MeshStandardMaterial({ color: 0xdbc6a5, roughness: 1 });
+    const addLane = (points: Array<[number, number]>, width: number) => {
+      for (let i = 1; i < points.length; i++) {
+        const [ax, az] = points[i - 1], [bx, bz] = points[i];
+        const length = Math.hypot(bx - ax, bz - az);
+        const lane = new THREE.Mesh(new THREE.BoxGeometry(width, 0.025, length + 0.2), roadMaterial);
+        lane.position.set((ax + bx) / 2, -0.02, (az + bz) / 2);
+        lane.rotation.y = Math.atan2(bx - ax, bz - az);
+        lane.receiveShadow = true;
+        this.scene.add(lane);
+        // Sparse pale gravel keeps the road in the same blocky style as the farm.
+        const gravelCount = Math.min(48, Math.floor(length * 1.5));
+        for (let j = 0; j < gravelCount; j++) {
+          const t = (j + 0.5) / Math.max(1, gravelCount);
+          const side = Math.sin(j * 7.3 + i) * width * 0.35;
+          const pebble = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.025, 0.23), gravelMaterial);
+          pebble.position.set(ax + (bx - ax) * t + Math.cos(lane.rotation.y) * side, 0.003, az + (bz - az) * t - Math.sin(lane.rotation.y) * side);
+          pebble.rotation.y = j * 1.7;
+          this.scene.add(pebble);
+        }
+      }
+    };
+    addLane([[-125, -44], [-70, -36], [-35, -30], [-19, -28.4], [-9, -28.4], [1, -28.2], [15, -28.5], [35, -30], [70, -38], [125, -43]], 1.9);
+    addLane([[-24, -27.1], [-24, -28.9]], 2.8);
+    for (const cfg of houseConfigs) {
+      const doorX = cfg.x + Math.sin(cfg.rotY) * 2.85 * cfg.scale;
+      const doorZ = cfg.z + Math.cos(cfg.rotY) * 2.85 * cfg.scale;
+      addLane([[doorX, doorZ], [doorX, -28.4]], 1.1);
+    }
+
+    // Small groves between the cottages, with taller trees behind the roofs.
+    // Keep all trunks and crowns clear of the lane and the house entrances.
+    const villageTrees: Array<[number, number, number]> = [
+      [-12.8, -31.4, 0.8], [-10.3, -32.8, 1.12], [-8.5, -31.3, 0.6],
+      [-13.5, -35.2, 1.3], [-10.5, -36.1, 0.9], [-7.8, -35.5, 0.72],
+      [2.1, -31.3, 0.68], [4.3, -32.2, 1.15], [6.3, -31.4, 0.78],
+      [1.5, -35.1, 1.28], [4.5, -35.8, 0.95], [6.7, -35.1, 0.65],
+      [-24.4, -32.4, 0.92], [-25.8, -35.2, 1.25], [-22.8, -36.2, 0.68],
+      [17.1, -32.6, 0.85], [19.7, -34.3, 1.22], [22.1, -32.8, 0.62],
+      [-20.5, -39.3, 1.35], [-16.9, -38.1, 0.82], [-13.2, -40.4, 1.1],
+      [-8.8, -39.2, 1.3], [-4.7, -38.2, 0.75], [-0.6, -40, 1.15],
+      [3.1, -39.1, 0.85], [7.1, -40.2, 1.32], [11.5, -38.9, 1.05],
+      [15.5, -40.1, 0.72], [19.1, -38.2, 1.25], [23.1, -39.8, 0.95],
+    ];
+    for (const [x, z, scale] of villageTrees) {
+      if (houseConfigs.some(h => Math.hypot(x - h.x, z - h.z) < 4.5 + scale)) continue;
+      if (x > -31 && x < -17.5 && z > -39.5 && z < -26.5) continue;
+      const tree = createPixelTreeModel();
+      tree.position.set(x, 0, z);
+      tree.scale.set(scale * 0.92, scale, scale * 0.92);
+      tree.rotation.y = (x * 1.7 + z * 0.3) % (Math.PI * 2);
+      this.scene.add(tree);
+    }
+
     const treeCoords: Array<[number, number, number]> = [
-      [-18.0, -FIELD_HALF - 3.2, 1.05],
-      [-5.5, -FIELD_HALF - 3.5, 0.95],
-      [15.5, -FIELD_HALF - 3.2, 1.08],
+      [-27, -FIELD_HALF - 12, 1.05],
+      [-24, -FIELD_HALF - 5.5, 0.95],
+      [23, -FIELD_HALF - 4.2, 1.08],
       [-17.5, FIELD_HALF + 3.4, 1.02],
       [0.5, FIELD_HALF + 3.6, 0.96],
       [17.8, FIELD_HALF + 3.2, 1.1],
@@ -385,7 +435,7 @@ export class HarvestEngine {
     ];
     for (const [tx, tz, sc] of treeCoords) {
       const tree = createPixelTreeModel();
-      tree.position.set(tx, 0, tz);
+      tree.position.set(tx < -FIELD_HALF ? tx - 7 : tx > FIELD_HALF ? tx + 7 : tx, 0, tz < -FIELD_HALF ? tz - 3 : tz > FIELD_HALF ? tz + 8 : tz);
       tree.scale.setScalar(sc);
       this.scene.add(tree);
     }
@@ -393,14 +443,17 @@ export class HarvestEngine {
 
   private buildWheatGrid(): void {
     this.cells = [];
-    const totalPlots = GRID_N * GRID_N;
-    const start = -((GRID_N - 1) * CELL_SIZE) / 2;
+    const columns = Math.floor((FIELD_BOUNDS.right - FIELD_BOUNDS.left - 1.8) / CELL_SIZE);
+    const rows = Math.floor((FIELD_BOUNDS.front - FIELD_BOUNDS.back - 1.8) / CELL_SIZE);
+    const startX = (FIELD_BOUNDS.left + FIELD_BOUNDS.right - (columns - 1) * CELL_SIZE) / 2;
+    const startZ = (FIELD_BOUNDS.back + FIELD_BOUNDS.front - (rows - 1) * CELL_SIZE) / 2;
 
-    for (let gz = 0; gz < GRID_N; gz++) {
-      for (let gx = 0; gx < GRID_N; gx++) {
-        const index = gz * GRID_N + gx;
-        const x = start + gx * CELL_SIZE + ((gz % 2) * 0.06 - 0.03);
-        const z = start + gz * CELL_SIZE;
+    for (let gz = 0; gz < rows; gz++) {
+      for (let gx = 0; gx < columns; gx++) {
+        const index = this.cells.length;
+        const x = startX + gx * CELL_SIZE + ((gz % 2) * 0.06 - 0.03);
+        const z = startZ + gz * CELL_SIZE;
+        if (!outsideCoop(x, z)) continue;
         this.cells.push({
           index,
           gx,
@@ -415,6 +468,7 @@ export class HarvestEngine {
       }
     }
 
+    const totalPlots = this.cells.length;
     // Pixel wheat stems (2 per plot -> crisp tuft)
     const stemGeo = new THREE.BoxGeometry(0.16, 0.68, 0.16);
     stemGeo.translate(0, 0.34, 0);
@@ -535,6 +589,12 @@ export class HarvestEngine {
   }
 
   public resetGame(): void {
+    this.flockEvent.reset();
+    this.clearFlockVisuals();
+    this.chickenEvent.reset();
+    this.clearChickenVisuals();
+    this.tractorEvent.reset();
+    this.clearTractorVisuals();
     for (const f of this.farmers) {
       this.scene.remove(f.rig.root);
       if (f.rig.badgeSprite.material.map) {
@@ -542,6 +602,7 @@ export class HarvestEngine {
       }
     }
     this.farmers = [];
+    this.inactiveFarmers.clear();
 
     for (const p of this.particles) this.scene.remove(p.mesh);
     this.particles = [];
@@ -561,6 +622,7 @@ export class HarvestEngine {
 
     this.totalWheatHarvested = 0;
     this.totalRoses = 0;
+    this.roseAlert = undefined;
     this.totalLikes = 0;
     this.elapsed = 0;
     this.focusFarmerId = null;
@@ -620,7 +682,10 @@ export class HarvestEngine {
     }
 
     const id = this.nextFarmerId++;
-    const colorNum = SHIRT_COLORS[(id - 1) % SHIRT_COLORS.length];
+    const ownerKey = username.trim().toLowerCase();
+    const saved = this.inactiveFarmers.get(ownerKey);
+    avatarUrl = avatarUrl || saved?.avatarUrl;
+    const colorNum = saved ? Number.parseInt(saved.color.slice(1), 16) : SHIRT_COLORS[(id - 1) % SHIRT_COLORS.length];
     const colorHex = `#${colorNum.toString(16).padStart(6, '0')}`;
     const rig = createPixelFarmerModel(colorNum);
     rig.root.scale.setScalar(1.16);
@@ -650,15 +715,19 @@ export class HarvestEngine {
       targetCellIdx: -1,
       walkPhase: Math.random() * Math.PI * 2,
       slashPhase: Math.random() * Math.PI * 2,
-      score: 0,
-      roses: 0,
-      likes: 0,
+      score: saved?.score ?? 0,
+      roses: saved?.roses ?? 0,
+      likes: saved?.likes ?? 0,
       roseStacks: 0,
       roseTimer: 0,
+      teaTimer: 0,
       likeStacks: 0,
       likeTimer: 0,
       badgeDirty: true,
       badgeRoseDrawn: 0,
+      chickenDashTimer: 0,
+      tractorTossTimer: 0,
+      tossFromX: x, tossFromZ: z, tossToX: x, tossToZ: z,
     };
 
     this.refreshFarmerBadge(farmer);
@@ -667,7 +736,9 @@ export class HarvestEngine {
     }
 
     this.farmers.push(farmer);
+    this.inactiveFarmers.delete(ownerKey);
     if (!isBot && !silent) {
+      window.dispatchEvent(new CustomEvent('farm-player-joined', { detail: username }));
       this.spawnPopup(x, 3.6, z, `${username} KATILDI!`, '#fef08a', '#854d0e');
       this.spawnParticles(x, 0.8, z, colorNum, 10);
       soundEngine.playHeal();
@@ -690,11 +761,18 @@ export class HarvestEngine {
       }
     }
 
-    if (ev.action === 'chat_heavy') {
+    const joinsFromChat = ev.action === 'chat_command' && isJoinCommand(ev.detail ?? ev.label);
+    const boostChat=(farmer:ChatBoostState)=>{
+      if(!ev.giftJoin && (ev.action==='chat_command'||ev.action==='chat_heavy'||ev.action==='chat_troll'))applyChatBoost(farmer,ev.detail??ev.label,this.elapsed);
+    };
+    if(existingActor)boostChat(existingActor);
+    if (ev.action === 'chat_heavy' || ev.action === 'follow_drop' || joinsFromChat) {
       if (existingActor) {
+        this.emitHudSnapshot();
         return;
       }
-      this.spawnFarmer(cleanUser, ev.avatarUrl, false);
+      const joined=this.spawnFarmer(cleanUser, ev.avatarUrl, false);
+      boostChat(joined);
       this.emitRoast(cleanUser, 'Orakla tarlaya daldı! 🌾', 'save');
       this.emitHudSnapshot();
       return;
@@ -703,6 +781,10 @@ export class HarvestEngine {
     if (ev.action === 'like_wave') {
       const amount = Math.max(1, ev.amount ?? 1);
       this.totalLikes += amount;
+      if(ev.source==='youtube'&&ev.community){
+        for(const farmer of this.farmers){farmer.likeStacks=Math.min(10,farmer.likeStacks+Math.max(0.45,Math.min(3.5,amount*0.16)));farmer.likeTimer=9;}
+        this.emitHudSnapshot();return;
+      }
 
       let target = existingActor;
       // In simulator tests, random viewer likes boost a random active farmer visibly
@@ -722,41 +804,49 @@ export class HarvestEngine {
       return;
     }
 
-    // Only Rose (Gül) gifts count in Harvest mode!
-    const giftLower = (ev.giftName || ev.label || '').toLowerCase();
-    const isNamedRose =
-      giftLower.includes('gül') ||
-      giftLower.includes('gul') ||
-      giftLower.includes('rose');
-    const isRoseGift = ev.giftName
-      ? isNamedRose
-      : isNamedRose || (ev.source === 'simulator' && ev.action === 'troll_army');
+    const giftActions = ['troll_army', 'random_gift', 'freeze', 'big_head_rain',
+      'dance_curse', 'slipper_rain', 'mega_boss', 'heal', 'shield', 'ban_hammer'];
+    const gift = Boolean(ev.giftId || ev.giftName) || giftActions.includes(ev.action);
 
-    if (isRoseGift) {
+    if (gift) {
       const roseCount = Math.max(1, ev.amount ?? 1);
       this.totalRoses += roseCount;
 
       const farmer = this.spawnFarmer(cleanUser, ev.avatarUrl, false);
+      this.focusFarmerId = farmer.id;
+      this.lastFocusedId = farmer.id;
+      this.focusTimer = 3;
+      this.nextRandomFocusIn = 7;
+      if (this.chickenEvent.active) {
+        farmer.chickenDashTimer = 1.2;
+        this.spawnPopup(farmer.x, 3.6, farmer.z, 'TAVUK ATAĞI!', '#fef08a', '#854d0e');
+      }
       farmer.roses += roseCount;
       farmer.roseStacks += roseCount;
-      farmer.roseTimer = Math.max(farmer.roseTimer, 15.0);
+      farmer.roseTimer = Math.max(farmer.roseTimer, GIFT_BOOST_SECONDS);
       farmer.score += roseCount * 12;
       this.totalWheatHarvested += roseCount * 12;
       farmer.badgeDirty = true;
 
+      if (isTeaGift(ev)) {
+        farmer.teaTimer = GIFT_BOOST_SECONDS;
+        this.roseAlert = { id: ev.id, username: cleanUser, kind: 'tea' };
+      }
+      if (isRoseGift(ev)) {farmer.roseBoostTimer=GIFT_BOOST_SECONDS;this.roseAlert = { id: ev.id, username: cleanUser };}
+      if (isRosaGift(ev)) {farmer.rosaTimer=GIFT_BOOST_SECONDS;this.roseAlert = { id: ev.id, username: cleanUser,kind:'rosa' };}
       soundEngine.playRoseBoost();
       this.spawnParticles(farmer.x, 1.2, farmer.z, 0xf43f5e, 14);
       this.spawnPopup(
         farmer.x,
         3.5,
         farmer.z,
-        `+${roseCount} GÜL TURBO! 🌹`,
+        `+${roseCount * 12} PUAN!`,
         '#fecdd3',
         '#be123c',
       );
       this.emitRoast(
         cleanUser,
-        `${roseCount} Gül attı! x${farmer.roseStacks} hız & +${roseCount * 12} puan!`,
+        `Hasada devam! +${roseCount * 12} puan!`,
         'troll',
       );
       this.emitHudSnapshot();
@@ -838,7 +928,7 @@ export class HarvestEngine {
     // Sample up to 64 cells or scan all 784 cleanly (784 is super fast in JS)
     for (let i = 0; i < this.cells.length; i++) {
       const c = this.cells[i];
-      if (!c.ripe) continue;
+      if (!c.ripe || Math.abs(c.x) > FIELD_HALF - 0.7 || Math.abs(c.z) > FIELD_HALF - 0.7) continue;
       const dx = c.x - f.x;
       const dz = c.z - f.z;
       const dSq = dx * dx + dz * dz;
@@ -854,18 +944,30 @@ export class HarvestEngine {
   }
 
   private updateFarmers(dt: number): void {
-    // Remove non-broadcaster viewers who have been inactive for 3 minutes (since TikTok sends no leave event)
-    for (let i = this.farmers.length - 1; i >= 0; i--) {
-      const f = this.farmers[i];
-      if (!f.isBroadcaster && this.elapsed - f.lastActiveAt > 180) {
-        this.scene.remove(f.rig.root);
-        f.rig.badgeSprite.material.map?.dispose();
-        if (this.focusFarmerId === f.id) this.focusFarmerId = null;
-        this.farmers.splice(i, 1);
-      }
-    }
-
+    const flockTargets = this.flockEvent?.active ? this.flockEvent.targets(this.farmers.filter(f => !f.tractorTossTimer)) : null;
+    // Watching silently must not remove a player: interaction is not presence.
     for (const f of this.farmers) {
+      f.chatTimer=Math.max(0,(f.chatTimer??0)-dt);
+      if(f.chatTimer===0)f.chatStacks=0;
+      f.teaTimer = Math.max(0, (f.teaTimer ?? 0) - dt);
+      f.roseBoostTimer=Math.max(0,(f.roseBoostTimer??0)-dt);
+      f.rosaTimer=Math.max(0,(f.rosaTimer??0)-dt);
+      f.chickenDashTimer = Math.max(0, f.chickenDashTimer - dt);
+      if (f.tractorTossTimer > 0) {
+        f.tractorTossTimer = Math.max(0, f.tractorTossTimer - dt);
+        const t = 1 - f.tractorTossTimer / 1.4;
+        f.x = THREE.MathUtils.lerp(f.tossFromX, f.tossToX, t);
+        f.z = THREE.MathUtils.lerp(f.tossFromZ, f.tossToZ, t);
+        f.rig.root.position.set(f.x, Math.sin(t * Math.PI) * 4, f.z);
+        f.rig.root.rotation.z = t * Math.PI * 2;
+        f.vx = 0;
+        f.vz = 0;
+        if (f.tractorTossTimer === 0) {
+          f.rig.root.rotation.z = 0;
+          f.rig.root.position.y = 0;
+        }
+        continue;
+      }
       // Decay timers
       if (f.likeTimer > 0) {
         f.likeTimer -= dt;
@@ -885,7 +987,7 @@ export class HarvestEngine {
         this.refreshFarmerBadge(f);
       }
 
-      f.rig.boostRing.visible = f.roseStacks > 0 || f.likeStacks > 0.2;
+      f.rig.boostRing.visible = (f.chatTimer??0)>0 || f.teaTimer > 0 || f.roseStacks > 0 || f.likeStacks > 0.2;
       if (f.rig.boostRing.visible) {
         const mat = f.rig.boostRing.material as THREE.MeshBasicMaterial;
         mat.color.setHex(f.roseStacks > 0 ? 0xf43f5e : 0x38bdf8);
@@ -902,12 +1004,37 @@ export class HarvestEngine {
 
       // Speed scales directly with Roses + Likes!
       const speedMult =
-        1 + Math.min(3.6, f.roseStacks * 0.3 + f.likeStacks * 0.14);
-      const speed = BASE_FARMER_SPEED * speedMult;
+        farmSpeedMultiplier(f);
+      const speed = (this.flockEvent?.active ? 8.2 : BASE_FARMER_SPEED) * speedMult + (this.chickenEvent.active && f.chickenDashTimer > 0 ? 7 : 0);
 
       let dirX = 0;
       let dirZ = 0;
-      if (f.targetCellIdx >= 0) {
+      if (this.flockEvent?.active && flockTargets?.has(f.id)) {
+        const target = flockTargets.get(f.id)!;
+        const dx = target.x - f.x, dz = target.z - f.z;
+        const distance = Math.max(0.01, Math.hypot(dx, dz));
+        dirX = dx / distance; dirZ = dz / distance;
+      } else if (this.chickenEvent.active) {
+        const dx = this.chickenEvent.x - f.x;
+        const dz = this.chickenEvent.z - f.z;
+        const dist = Math.max(0.01, Math.hypot(dx, dz));
+        dirX = dx / dist;
+        dirZ = dz / dist;
+      } else if (this.tractorEvent.active) {
+        const tractor = this.tractorEvent;
+        const distance = Math.hypot(f.x - tractor.x, f.z - tractor.z);
+        if (distance < 8) {
+          // Flee sideways as well as backwards so farmers escape the tractor's path.
+          const side = f.id % 2 ? 1 : -1;
+          dirX = (f.x - tractor.x) / Math.max(0.1, distance) + Math.cos(tractor.heading) * side * 0.8;
+          dirZ = (f.z - tractor.z) / Math.max(0.1, distance) - Math.sin(tractor.heading) * side * 0.8;
+        } else if (f.targetCellIdx >= 0) {
+          const cell = this.cells[f.targetCellIdx];
+          const d = Math.max(0.1, Math.hypot(cell.x - f.x, cell.z - f.z));
+          dirX = (cell.x - f.x) / d;
+          dirZ = (cell.z - f.z) / d;
+        }
+      } else if (f.targetCellIdx >= 0) {
         const tc = this.cells[f.targetCellIdx];
         const dx = tc.x - f.x;
         const dz = tc.z - f.z;
@@ -956,12 +1083,20 @@ export class HarvestEngine {
       f.x = Math.max(-clampLimit, Math.min(clampLimit, f.x));
       f.z = Math.max(-clampLimit, Math.min(clampLimit, f.z));
 
+      // Keep the solid coop footprint clear while allowing movement around it.
+      const coopDistance = Math.hypot(f.x - COOP.x, f.z - COOP.z);
+      if (coopDistance < COOP.radius) {
+        const angle = coopDistance > 0.001 ? Math.atan2(f.z - COOP.z, f.x - COOP.x) : 0;
+        f.x = COOP.x + Math.cos(angle) * COOP.radius;
+        f.z = COOP.z + Math.sin(angle) * COOP.radius;
+      }
+
       // Harvest ripe wheat cells within sickle reach!
       const sickleReach = f.roseStacks > 0 ? 1.8 : 1.28;
       let harvestedNow = 0;
       for (let i = 0; i < this.cells.length; i++) {
         const c = this.cells[i];
-        if (!c.ripe) continue;
+        if (this.chickenEvent.active || this.flockEvent?.active || !c.ripe) continue;
         const dx = c.x - f.x;
         const dz = c.z - f.z;
         if (dx * dx + dz * dz <= sickleReach * sickleReach) {
@@ -978,7 +1113,6 @@ export class HarvestEngine {
         const gained = harvestedNow * perWheatPoints;
         f.score += gained;
         this.totalWheatHarvested += gained;
-        soundEngine.playWheatSnip();
         if (f.roseStacks > 0 && Math.random() < 0.28) {
           this.spawnParticles(f.x, 0.9, f.z, 0xf43f5e, 3);
         }
@@ -1002,6 +1136,255 @@ export class HarvestEngine {
       f.rig.root.position.set(f.x, 0, f.z);
       f.rig.root.rotation.y = f.yaw;
     }
+  }
+
+  public startChickenFlock(): boolean {
+    if (this.chickenEvent.active || this.tractorEvent.active || !this.flockEvent.start(this.farmers)) return false;
+    this.announceFlock(); this.emitHudSnapshot(); return true;
+  }
+  private announceFlock(): void {
+    this.focusFarmerId = null; this.focusTimer = 0;
+    soundEngine.playChickenCluck();
+    this.spawnPopup(-12.5, 4, -23.5, 'TAVUKLAR KAÇTI!', '#ffffff', '#9a3412');
+    this.emitRoast('Tavuklar', this.flockEvent.total + ' tavuk evden kaçtı! Her tavuk +50 puan!', 'info');
+  }
+  private updateFlock(dt: number): void {
+    const event = this.flockEvent;
+    const result = event.step(dt, this.farmers.filter(f => !f.tractorTossTimer), !this.chickenEvent.active && !this.tractorEvent.active);
+    if (result.started) this.announceFlock();
+    for (const { runner, bird } of result.catches) {
+      runner.score += FLOCK_CATCH_POINTS; this.totalWheatHarvested += FLOCK_CATCH_POINTS;
+      this.spawnPopup(bird.x, 3, bird.z, runner.username + ' +50', '#fef3c7', '#9a3412');
+      this.spawnParticles(bird.x, 1, bird.z, 0xfffbeb, 6);
+      soundEngine.playChickenCluck();
+      this.emitRoast(runner.username, 'Tavuk yakaladı! +50 puan!', 'save');
+    }
+    const alive = new Set(event.birds.map(b => b.id));
+    for (const [id, rig] of this.flockRigs) if (!alive.has(id)) { disposeChickenObject(rig.root); this.flockRigs.delete(id); }
+    for (const bird of event.birds) {
+      let rig = this.flockRigs.get(bird.id);
+      if (!rig) { rig = createGoldenChicken(false); rig.root.scale.setScalar(0.7); this.scene.add(rig.root); this.flockRigs.set(bird.id, rig); }
+      rig.root.position.set(bird.x, Math.abs(Math.sin(event.age * 21 + bird.id)) * 0.2, bird.z);
+      rig.root.rotation.y = bird.heading;
+      rig.wings.forEach((w,i) => { w.rotation.z = Math.sin(event.age * 24 + bird.id) * (i ? -0.7 : 0.7); });
+      rig.feet.forEach((f,i) => { f.rotation.x = Math.sin(event.age * 23 + i * Math.PI) * 0.7; });
+    }
+    if (result.finished) { this.focusFarmerId = null; this.focusTimer = 0; this.emitRoast('Tavuklar', 'Kovalamaca bitti, hasada devam!', 'info'); }
+    if (result.started || result.finished || result.catches.length) this.emitHudSnapshot();
+  }
+  private clearFlockVisuals(): void {
+    for (const rig of this.flockRigs?.values() ?? []) disposeChickenObject(rig.root);
+    this.flockRigs?.clear();
+  }
+
+  public startGoldenChicken(): boolean {
+    if (this.tractorEvent.active || this.flockEvent?.active) return false;
+    if (!this.chickenEvent.start(this.farmers)) return false;
+    this.announceChicken();
+    this.emitHudSnapshot();
+    return true;
+  }
+
+  private announceChicken(): void {
+    this.focusFarmerId = null;
+    this.spawnPopup(0, 5, 0, 'ALTIN TAVUK KAÇIYOR!', '#fef08a', '#92400e');
+    this.spawnParticles(0, 1.5, 0, 0xfacc15, 24);
+    soundEngine.playChickenCluck();
+    this.emitRoast('Altın Tavuk', '20 saniye! Yakala +1.000, altın yumurta +25 puan!', 'info');
+  }
+
+  private updateChicken(dt: number): void {
+    const event = this.chickenEvent;
+    const result = event.step(dt, this.farmers, !this.tractorEvent.active && !this.flockEvent?.active);
+    if (result.started) this.announceChicken();
+    for (const award of result.eggAwards) {
+      const farmer = this.farmers.find(f => f.id === award.runner.id);
+      if (!farmer) continue;
+      farmer.score += award.points;
+      this.totalWheatHarvested += award.points;
+      this.spawnPopup(farmer.x, 2.8, farmer.z, '+25 ALTIN YUMURTA', '#fef08a', '#854d0e');
+      soundEngine.playCoin();
+    }
+    if (result.caught) {
+      const farmer = this.farmers.find(f => f.id === result.caught!.id);
+      if (farmer) {
+        farmer.score += CHICKEN_CATCH_POINTS;
+        this.totalWheatHarvested += CHICKEN_CATCH_POINTS;
+        this.focusFarmerId = farmer.id;
+        this.lastFocusedId = farmer.id;
+        this.focusTimer = 5;
+        this.nextRandomFocusIn = 10;
+        this.spawnParticles(farmer.x, 2, farmer.z, 0xfacc15, 30);
+        this.spawnPopup(farmer.x, 4, farmer.z, '+1.000 TAVUK KRALI!', '#fef08a', '#854d0e');
+        this.emitRoast(farmer.username, 'Altın tavuğu yakaladı! +1.000 puan ve 60 saniyelik tavuk tacı!', 'save');
+        soundEngine.playVictory();
+      }
+    } else if (result.finished) {
+      this.emitRoast('Altın Tavuk', 'Gıt gıt! Tavuk kaçtı; toplanan yumurta puanları sizde kaldı!', 'info');
+      soundEngine.playChickenCluck();
+    }
+
+    if (event.active && !this.chickenRig) {
+      this.chickenRig = createGoldenChicken();
+      this.chickenRig.root.scale.setScalar(1.5);
+      this.scene.add(this.chickenRig.root);
+    }
+    if (this.chickenRig) {
+      const rig = this.chickenRig;
+      rig.root.visible = event.active;
+      rig.root.position.set(event.x, Math.abs(Math.sin(event.age * 15)) * 0.3, event.z);
+      rig.root.rotation.y = event.heading;
+      rig.body.rotation.z = Math.sin(event.age * 12) * 0.12;
+      rig.wings.forEach((wing, i) => { wing.rotation.z = Math.sin(event.age * 19) * (i ? -0.7 : 0.7); });
+      rig.feet.forEach((foot, i) => { foot.rotation.x = Math.sin(event.age * 18 + i * Math.PI) * 0.6; });
+      if (event.active && Math.floor(event.age / 4) !== Math.floor((event.age - dt) / 4)) soundEngine.playChickenCluck();
+    }
+    const eggs = new Set(event.eggs.map(egg => egg.id));
+    for (const [id, mesh] of this.eggMeshes) {
+      if (eggs.has(id)) continue;
+      mesh.removeFromParent();
+      this.eggMeshes.delete(id);
+    }
+    for (const egg of event.eggs) {
+      let mesh = this.eggMeshes.get(egg.id);
+      if (!mesh) {
+        mesh = new THREE.Mesh(this.eggGeometry, this.eggMaterial);
+        mesh.scale.set(0.85, 1.3, 0.85);
+        this.eggMeshes.set(egg.id, mesh);
+        this.scene.add(mesh);
+      }
+      mesh.position.set(egg.x, 0.65 + Math.sin(this.elapsed * 5 + egg.id) * 0.12, egg.z);
+      mesh.rotation.y += dt * 2;
+    }
+
+    const champion = event.crownRemaining > 0 ? this.farmers.find(f => f.id === event.winner?.id) : undefined;
+    if (this.chickenCrown && this.chickenCrownOwner !== champion?.id) {
+      disposeChickenObject(this.chickenCrown);
+      this.chickenCrown = null;
+      this.chickenCrownOwner = null;
+    }
+    if (champion && !this.chickenCrown) {
+      this.chickenCrown = createGoldenChicken().root;
+      this.chickenCrown.scale.setScalar(0.28);
+      this.chickenCrown.position.y = 3.1;
+      champion.rig.root.add(this.chickenCrown);
+      this.chickenCrownOwner = champion.id;
+    }
+    if (this.chickenCrown) this.chickenCrown.rotation.y += dt * 1.3;
+    if (result.started || result.finished) this.emitHudSnapshot();
+  }
+
+  private clearChickenVisuals(): void {
+    if (this.chickenRig) disposeChickenObject(this.chickenRig.root);
+    if (this.chickenCrown) disposeChickenObject(this.chickenCrown);
+    this.chickenRig = null;
+    this.chickenCrown = null;
+    this.chickenCrownOwner = null;
+    for (const mesh of this.eggMeshes.values()) mesh.removeFromParent();
+    this.eggMeshes.clear();
+  }
+
+  public startCrazyTractor(): boolean {
+    if (this.chickenEvent.active || this.flockEvent?.active || !this.tractorEvent.start(this.farmers)) return false;
+    this.announceTractor();
+    this.emitHudSnapshot();
+    return true;
+  }
+
+  private announceTractor(): void {
+    this.focusFarmerId = null;
+    soundEngine.playTractorHorn();
+    this.emitRoast('Deli Traktör', `Freni tutmuyor! Çarpılma −${TRACTOR_HIT_PENALTY} puan!`, 'info');
+  }
+
+  private updateTractor(dt: number): void {
+    const event = this.tractorEvent;
+    const runners = this.farmers.map(f => ({ id: f.id, username: f.username, x: f.x, z: f.z, score: f.score, airborne: f.tractorTossTimer > 0 }));
+    const result = event.step(dt, runners, !this.chickenEvent.active && !this.flockEvent?.active);
+    if (result.started) this.announceTractor();
+    for (const hit of result.hits) {
+      const farmer = this.farmers.find(f => f.id === hit.id);
+      if (!farmer) continue;
+      const dx = farmer.x - event.x;
+      const dz = farmer.z - event.z;
+      const distance = Math.max(0.1, Math.hypot(dx, dz));
+      const side = farmer.id % 2 ? 1 : -1;
+      farmer.tossFromX = farmer.x;
+      farmer.tossFromZ = farmer.z;
+      farmer.tossToX = Math.max(-20, Math.min(20, farmer.x + (dx / distance || side) * 4));
+      farmer.tossToZ = Math.max(-20, Math.min(20, farmer.z + (dz / distance || side) * 4));
+      farmer.tractorTossTimer = 1.4;
+      const lostPoints = Math.min(farmer.score, TRACTOR_HIT_PENALTY);
+      farmer.score -= lostPoints;
+      const hay = createHayBaleModel();
+      hay.position.set(farmer.tossToX, 0, farmer.tossToZ);
+      this.scene.add(hay);
+      this.landingHay.push({ root: hay, life: 3 });
+      this.spawnParticles(farmer.x, 1.5, farmer.z, 0xd6a75b, 12);
+      this.spawnPopup(farmer.x, 3.5, farmer.z, `HOOOP! −${lostPoints} PUAN`, '#fecaca', '#991b1b');
+      this.emitRoast(farmer.username, `Traktöre yakalandı! −${lostPoints} puan!`, 'info');
+      soundEngine.playBonk();
+    }
+    if (result.finished) {
+      this.focusFarmerId = null;
+      this.focusTimer = 0;
+      this.nextRandomFocusIn = 7;
+      if (this.camera) {
+        this.updateCamera(0);
+      }
+      this.emitRoast('Deli Traktör', 'Traktör durdu! Motor dağıldı, hasada devam!', 'info');
+      soundEngine.playTractorCrash();
+      this.spawnParticles(event.x, 1, event.z, 0xd6a75b, 24);
+      if (this.tractorSmoke) disposeChickenObject(this.tractorSmoke);
+      this.tractorSmoke = new THREE.Group();
+      const geometry = new THREE.SphereGeometry(0.65, 7, 5);
+      const material = new THREE.MeshBasicMaterial({ color: 0x64748b, transparent: true, opacity: 0.65, depthWrite: false });
+      for (let i = 0; i < 8; i++) {
+        const puff = new THREE.Mesh(geometry, material);
+        this.tractorSmoke.add(puff);
+      }
+      this.scene.add(this.tractorSmoke);
+    }
+    const visible = event.active || event.snapshot().phase === 'finished';
+    if (visible && !this.tractorRig) {
+      this.tractorRig = createCrazyTractor();
+      this.scene.add(this.tractorRig.root);
+    }
+    if (this.tractorRig) {
+      this.tractorRig.root.visible = visible;
+      this.tractorRig.root.position.set(event.x, event.active ? Math.abs(Math.sin(event.age * 14)) * 0.1 : 0, event.z);
+      this.tractorRig.root.rotation.y = event.heading;
+      this.tractorRig.root.rotation.z = event.active ? Math.sin(event.age * 8) * 0.06 : -0.12;
+      if (event.active) this.tractorRig.wheels.forEach(wheel => { wheel.rotation.y += dt * 12; });
+      if (event.active && Math.floor(event.age / 3) !== Math.floor((event.age - dt) / 3)) soundEngine.playTractorHorn();
+    }
+    for (let i = this.landingHay.length - 1; i >= 0; i--) {
+      const hay = this.landingHay[i];
+      hay.life -= dt;
+      if (hay.life <= 0) {
+        disposeChickenObject(hay.root);
+        this.landingHay.splice(i, 1);
+      }
+    }
+    if (this.tractorSmoke) {
+      this.tractorSmoke.visible = visible && !event.active;
+      this.tractorSmoke.position.set(event.x + 0.5, 2.8, event.z + 0.5);
+      this.tractorSmoke.children.forEach((puff, i) => {
+        const t = (this.elapsed * 0.6 + i / 8) % 1;
+        puff.position.set(Math.sin(i * 2 + t * 3) * t, t * 5, Math.cos(i * 3) * t);
+        puff.scale.setScalar(0.3 + t * 1.5);
+      });
+    }
+    if (result.started || result.finished || result.hits.length) this.emitHudSnapshot();
+  }
+
+  private clearTractorVisuals(): void {
+    if (this.tractorRig) disposeChickenObject(this.tractorRig.root);
+    if (this.tractorSmoke) disposeChickenObject(this.tractorSmoke);
+    for (const hay of this.landingHay) disposeChickenObject(hay.root);
+    this.landingHay = [];
+    this.tractorRig = null;
+    this.tractorSmoke = null;
   }
 
   private updateWheatRegrowth(dt: number): void {
@@ -1052,58 +1435,54 @@ export class HarvestEngine {
   }
 
   private updateCamera(dt: number): void {
-    const aspect = this.camera.aspect || 1;
-    const isNarrow = aspect < 0.85;
-
+    const actionActive = this.chickenEvent?.active || this.tractorEvent?.active || this.flockEvent?.active;
     let focused: FarmerActor | undefined;
-    if (this.focusFarmerId !== null) {
+    if (actionActive) {
+      this.focusFarmerId = null;
+      this.focusTimer = 0;
+      this.nextRandomFocusIn = 7;
+    } else if (this.focusFarmerId != null) {
       this.focusTimer -= dt;
-      focused = this.farmers.find((f) => f.id === this.focusFarmerId);
+      focused = this.farmers.find(f => f.id === this.focusFarmerId);
       if (!focused || this.focusTimer <= 0) {
         this.focusFarmerId = null;
         focused = undefined;
       }
-    } else if (this.farmers.length > 0) {
+    } else if (dt > 0 && this.farmers.length > 0) {
       this.nextRandomFocusIn -= dt;
       if (this.nextRandomFocusIn <= 0) {
-        const candidates =
-          this.farmers.length > 1
-            ? this.farmers.filter((f) => f.id !== this.lastFocusedId)
-            : this.farmers;
-        const pick = candidates[Math.floor(Math.random() * candidates.length)];
-        if (pick) {
-          this.focusFarmerId = pick.id;
-          this.lastFocusedId = pick.id;
-          this.focusTimer = 3.0;
-          this.nextRandomFocusIn = 6.5 + Math.random() * 4.0;
-          focused = pick;
-        }
+        const alternatives = this.farmers.filter(f => f.id !== this.lastFocusedId);
+        const candidates = alternatives.length ? alternatives : this.farmers;
+        focused = candidates[Math.floor(Math.random() * candidates.length)];
+        this.focusFarmerId = focused.id;
+        this.lastFocusedId = focused.id;
+        this.focusTimer = 3;
+        this.nextRandomFocusIn = 7 + Math.random() * 3;
       }
     }
-
-    const targetPosX = focused ? focused.x : 0;
-    const targetPosY = focused ? (isNarrow ? 11.5 : 8.5) : isNarrow ? 62 : 38;
-    const targetPosZ = focused
-      ? focused.z + (isNarrow ? 10.5 : 9.2)
-      : isNarrow
-        ? 42
-        : 30;
-
-    const targetLookX = focused ? focused.x : 0;
-    const targetLookY = focused ? 1.15 : 0;
-    const targetLookZ = focused
-      ? focused.z - (isNarrow ? 1.4 : 0.6)
-      : isNarrow
-        ? -4.5
-        : -1.8;
-
-    this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, targetPosX, 4.4, dt);
-    this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, targetPosY, 4.4, dt);
-    this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, targetPosZ, 4.4, dt);
-
-    this.currentLookAt.x = THREE.MathUtils.damp(this.currentLookAt.x, targetLookX, 5.2, dt);
-    this.currentLookAt.y = THREE.MathUtils.damp(this.currentLookAt.y, targetLookY, 5.2, dt);
-    this.currentLookAt.z = THREE.MathUtils.damp(this.currentLookAt.z, targetLookZ, 5.2, dt);
+    const position = farmCameraPosition(this.camera.aspect, this.camera.fov);
+    const look = new THREE.Vector3(0, 0, FARM_CAMERA_TARGET_Z);
+    const target = new THREE.Vector3(position.x, position.y, position.z);
+    if (focused) {
+      const zoomDistance = this.camera.aspect < 0.85 ? 20 : 14;
+      const direction = target.clone().sub(look).normalize();
+      look.set(focused.x, 1.1, focused.z);
+      target.copy(look).addScaledVector(direction, zoomDistance);
+    }
+    // Smooth both ends of each close-up, retaining the established viewing angle.
+    const blend = dt > 0 ? 1 - Math.exp(-4.4 * dt) : 1;
+    this.camera.position.lerp(target, blend);
+    this.currentLookAt.lerp(look, blend);
+    const distance = Math.hypot(position.y, position.z - FARM_CAMERA_TARGET_Z);
+    if (this.scene?.fog instanceof THREE.Fog) {
+      this.scene.fog.near = distance + 30;
+      this.scene.fog.far = distance + 160;
+    }
+    const far = Math.max(260, distance + 100);
+    if (this.camera.far !== far) {
+      this.camera.far = far;
+      this.camera.updateProjectionMatrix();
+    }
     this.camera.lookAt(this.currentLookAt);
   }
 
@@ -1112,10 +1491,7 @@ export class HarvestEngine {
     for (let i = 0; i < this.cells.length; i++) {
       if (this.cells[i].ripe) ripeCount++;
     }
-    const leaderboard: HarvestLeaderboardEntry[] = [...this.farmers]
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 6)
-      .map((f) => ({
+    const activeEntries: HarvestLeaderboardEntry[] = this.farmers.map((f) => ({
         username: f.username,
         avatarUrl: f.avatarUrl,
         color: f.colorHex,
@@ -1123,12 +1499,16 @@ export class HarvestEngine {
         roses: f.roses,
         likes: f.likes,
         speedMultiplier: Number(
-          (1 + Math.min(3.6, f.roseStacks * 0.3 + f.likeStacks * 0.14)).toFixed(1),
+          (farmSpeedMultiplier(f)).toFixed(1),
         ),
         isBot: f.isBot,
       }));
+    const leaderboard = [...activeEntries, ...this.inactiveFarmers.values()]
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 10);
 
     this.callbacks.onHudUpdate({
+      roseAlert: this.roseAlert,
       farmerCount: this.farmers.length,
       totalWheatHarvested: this.totalWheatHarvested,
       ripeRatioPct: Math.round((ripeCount / Math.max(1, this.cells.length)) * 100),
@@ -1136,6 +1516,9 @@ export class HarvestEngine {
       totalLikes: this.totalLikes,
       elapsedSeconds: Math.floor(this.elapsed),
       leaderboard,
+      flock: this.flockEvent?.snapshot(),
+      chicken: this.chickenEvent.snapshot(),
+      tractor: this.tractorEvent.snapshot(),
     });
   }
 
@@ -1169,7 +1552,10 @@ export class HarvestEngine {
     const dt = Math.min(0.05, this.clock.getDelta());
     this.elapsed += dt;
 
+    this.updateFlock(dt);
     this.updateFarmers(dt);
+    this.updateChicken(dt);
+    this.updateTractor(dt);
     this.updateWheatRegrowth(dt);
     this.updateEffects(dt);
     this.updateCamera(dt);
@@ -1185,6 +1571,11 @@ export class HarvestEngine {
   }
 
   public dispose(): void {
+    this.clearFlockVisuals();
+    this.clearChickenVisuals();
+    this.clearTractorVisuals();
+    this.eggGeometry.dispose();
+    this.eggMaterial.dispose();
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.frameId);

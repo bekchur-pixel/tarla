@@ -1,4 +1,4 @@
-export type GameMode = 'arena' | 'harvest';
+export type GameMode = 'arena' | 'harvest' | 'city' | 'gamer' | 'gamer_v2' | 'combined' | 'combined_v2';
 
 export type ActionType =
   | 'like_wave'
@@ -19,12 +19,15 @@ export type ActionType =
 
 export interface StreamEventPayload {
   id: string;
-  source: 'tiktok' | 'simulator';
+  source: 'tiktok' | 'youtube' | 'simulator';
+  community?: boolean;
   username: string;
   avatarUrl?: string;
   action: ActionType;
   label: string;
   giftName?: string;
+  giftId?: string;
+  giftJoin?: boolean;
   detail?: string;
   amount?: number;
   diamonds?: number;
@@ -82,14 +85,34 @@ export interface RoastBanner {
 }
 
 export interface TikTokConnectionStatus {
+  platform?: 'tiktok' | 'youtube';
   state: 'disconnected' | 'connecting' | 'connected' | 'error';
   username: string;
   viewerCount: number;
   ownerAvatarUrl?: string;
   errorMessage?: string;
 }
+export interface YouTubeLiveStatus extends TikTokConnectionStatus {
+  subscriberCount?:number;
+  subscribersHidden?:boolean;
+  subscriberError?:string;
+  videoId?:string;
+  title?:string;
+  likeCount?:number;
+  communityLikes?:boolean;
+  pollSeconds?:number;
+  configured?:boolean;
+}
 
 export interface GameSettings {
+  combinedLayout?:'vertical'|'wide';
+  gamerRoom?: boolean;
+  gamerVoiceURI?: string;
+  gamerChatter?: boolean;
+  gamerAutoGifts?: boolean;
+  gamerBackgroundVideo?: string;
+  gamerLayout?: 'half' | 'full' | 'side';
+  gamerAutoLikes?: boolean;
   autoPilot: boolean;
   tiktokVerticalFrame: boolean;
   greenScreen: boolean;
@@ -123,6 +146,10 @@ export interface HarvestLeaderboardEntry {
 }
 
 export interface HarvestHudSnapshot {
+  flock?: import('../game/chickenFlock').FlockSnapshot;
+  roseAlert?: { id: string; username: string; kind?: 'rose' | 'tea' | 'rosa' };
+  chicken?: import('../game/goldenChicken').ChickenSnapshot;
+  tractor?: import('../game/crazyTractor').TractorSnapshot;
   farmerCount: number;
   totalWheatHarvested: number;
   ripeRatioPct: number;

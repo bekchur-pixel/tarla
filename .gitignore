@@ -6,3 +6,8 @@ coverage/
 *.log
 .env*
 !.env.example
+
+.tools/
+
+# Original authoring assets; optimized runtime models are in public/models.
+3d/

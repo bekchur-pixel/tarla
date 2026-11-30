@@ -223,6 +223,25 @@ class CartoonSoundEngine {
     this.tone(980 * jitter, 420 * jitter, 0.045, 'triangle', 0.022);
   }
 
+  public playChickenCluck(): void {
+    if (!this.canPlay('chicken_cluck', 400)) return;
+    this.tone(650, 320, 0.065, 'triangle', 0.08);
+    this.tone(780, 390, 0.07, 'triangle', 0.08, 0.09);
+    this.tone(900, 260, 0.15, 'sine', 0.07, 0.2);
+  }
+
+  public playTractorHorn(): void {
+    if (!this.canPlay('tractor_horn', 500)) return;
+    this.tone(180, 145, 0.2, 'sawtooth', 0.045);
+    this.tone(240, 190, 0.28, 'triangle', 0.055, 0.12);
+  }
+
+  public playTractorCrash(): void {
+    if (!this.canPlay('tractor_crash', 500)) return;
+    this.tone(130, 35, 0.4, 'sawtooth', 0.07);
+    this.tone(420, 90, 0.2, 'triangle', 0.06, 0.08);
+  }
+
   public playRoseBoost(): void {
     if (!this.canPlay('rose_boost', 220)) return;
     this.tone(587, 880, 0.09, 'triangle', 0.065, 0);

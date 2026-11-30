@@ -8,6 +8,7 @@ interface ParsedYouTubeSource {
 }
 
 interface YTPlayerInstance {
+  mute: () => void;
   playVideo: () => void;
   pauseVideo: () => void;
   stopVideo: () => void;
@@ -112,7 +113,7 @@ export function parseYouTubeSource(raw: string): ParsedYouTubeSource | null {
 
 let ytApiPromise: Promise<YTNamespace> | null = null;
 
-function loadYouTubeIframeApi(): Promise<YTNamespace> {
+export function loadYouTubeIframeApi(): Promise<YTNamespace> {
   if (typeof window === 'undefined') {
     return Promise.reject(new Error('Browser required'));
   }

@@ -1,3 +1,9 @@
+import { NaturalVoiceService } from './src/server/naturalVoice';
+import { createServer as createHttpServer } from 'node:http';
+import 'dotenv/config';
+import { YouTubeLive } from './src/server/youtubeLive';
+import { isJoinCommand, readChatMessage } from './src/game/chatCommands';
+import { isRoseGift } from './src/game/gifts';
 import express, { type Request, type Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -36,12 +42,15 @@ type ActionType =
 
 interface StreamEventPayload {
   id: string;
-  source: 'tiktok' | 'simulator';
+  source: 'tiktok' | 'youtube' | 'simulator';
+  community?:boolean;
   username: string;
   avatarUrl?: string;
   action: ActionType;
   label: string;
   giftName?: string;
+  giftId?: string;
+  giftJoin?: boolean;
   detail?: string;
   amount?: number;
   diamonds?: number;
@@ -58,8 +67,20 @@ interface ConnectionState {
 
 const app = express();
 app.use(express.json());
+const naturalVoice=new NaturalVoiceService();
+app.post('/api/character/voice',async(req,res)=>{
+  res.setHeader('Cache-Control','no-store');
+  if(typeof req.body?.text!=='string'||!req.body.text.trim()||req.body.text.length>1000){res.status(400).json({error:'Ses metni 1–1000 karakter olmalı.'});return;}
+  try{res.json(await naturalVoice.generate(req.body.text));}
+  catch{res.status(503).json({error:'Doğal kadın sesi servisine ulaşılamıyor. İnterneti kontrol edip tekrar dene.'});}
+});
 
 const sseClients = new Set<Response>();
+const chatDiagnostics = {
+  received: 0,
+  joinCommands: 0,
+  lastMessage: null as null | { username: string; comment: string; isJoin: boolean; timestamp: number },
+};
 let activeConnection: TikTokLiveConnection | null = null;
 let connectionStatus: ConnectionState = {
   state: 'disconnected',
@@ -122,6 +143,15 @@ function setStatus(next: ConnectionState): void {
   connectionStatus = next;
   broadcastSse('status', connectionStatus);
 }
+const youtubeLive=new YouTubeLive(event=>broadcastSse('game_event',event),status=>broadcastSse('youtube_status',status));
+app.get('/api/youtube/status',(_req,res)=>res.json({...youtubeLive.status,configured:Boolean(process.env.YOUTUBE_API_KEY)}));
+app.post('/api/youtube/connect',async(req,res)=>{
+  try {
+    await youtubeLive.connect(typeof req.body?.url==='string'?req.body.url:'',typeof req.body?.apiKey==='string'&&req.body.apiKey.trim()?req.body.apiKey:process.env.YOUTUBE_API_KEY??'',req.body?.communityLikes!==false,req.body?.pollSeconds);
+    res.json({ok:true,status:youtubeLive.status});
+  }catch(error){res.status(400).json({error:error instanceof Error?error.message:'YouTube bağlantısı kurulamadı.'});}
+});
+app.post('/api/youtube/disconnect',(_req,res)=>{youtubeLive.disconnect();res.json({ok:true,status:youtubeLive.status});});
 
 function mapGiftToAction(
   giftName: string,
@@ -196,7 +226,7 @@ function parseChatCommand(comment: string): {
   const cleaned = comment.trim().toLowerCase().replace(/^!+/, '');
   const firstWord = cleaned.split(/\s+/)[0] || '';
 
-  if (firstWord === 'katıl' || firstWord === 'katil') {
+  if (isJoinCommand(comment)) {
     return { action: 'chat_heavy', label: 'Chat: katıl (Savaşçı Robot!)' };
   }
   if (firstWord === 'trol' || firstWord === 'troll') {
@@ -228,6 +258,7 @@ app.get('/api/tiktok/stream', (req: Request, res: Response) => {
   res.flushHeaders();
 
   sseClients.add(res);
+  res.write(`event: youtube_status\ndata: ${JSON.stringify(youtubeLive.status)}\n\n`);
   res.write(`event: status\ndata: ${JSON.stringify(connectionStatus)}\n\n`);
 
   const keepAlive = setInterval(() => {
@@ -242,6 +273,10 @@ app.get('/api/tiktok/stream', (req: Request, res: Response) => {
 
 app.get('/api/tiktok/status', (_req: Request, res: Response) => {
   res.json(connectionStatus);
+});
+
+app.get('/api/tiktok/diagnostics', (_req: Request, res: Response) => {
+  res.json({ connection: connectionStatus, browserCount: sseClients.size, chat: chatDiagnostics });
 });
 
 app.get('/api/avatar-proxy', async (req: Request, res: Response) => {
@@ -267,7 +302,7 @@ app.get('/api/avatar-proxy', async (req: Request, res: Response) => {
       host.endsWith('.ttwstatic.com') ||
       host.endsWith('.byteoversea.com') ||
       host.endsWith('.pstatp.com') ||
-      host.endsWith('.tiktok.com'));
+      host.endsWith('.tiktok.com') || host==='yt3.ggpht.com' || host==='yt3.googleusercontent.com');
   if (!allowed) {
     res.status(403).end();
     return;
@@ -379,6 +414,14 @@ app.post('/api/tiktok/connect', async (req: Request, res: Response) => {
     });
   });
 
+  connection.on(WebcastEvent.MEMBER, (data) => {
+    if(activeConnection!==connection)return;
+    broadcastSse('activity',{id:makeId(),username:data.user?.displayId||data.user?.nickname||'izleyici',kind:'Giriş',text:'Yayına katıldı',timestamp:Date.now()});
+  });
+  connection.on(WebcastEvent.SHARE, (data) => {
+    if(activeConnection!==connection)return;
+    broadcastSse('activity',{id:makeId(),username:data.user?.displayId||data.user?.nickname||'izleyici',kind:'Paylaşım',text:'Yayını paylaştı',timestamp:Date.now()});
+  });
   connection.on(WebcastEvent.LIKE, (data) => {
     const username = data.user?.displayId || data.user?.nickname || 'izleyici';
     const avatarUrl = extractAvatarUrl(data.user);
@@ -412,10 +455,16 @@ app.post('/api/tiktok/connect', async (req: Request, res: Response) => {
   });
 
   connection.on(WebcastEvent.CHAT, (data) => {
+    if (activeConnection !== connection) return;
     const username = data.user?.displayId || data.user?.nickname || 'chat_uyesi';
     const avatarUrl = extractAvatarUrl(data.user);
-    const comment = typeof data.content === 'string' ? data.content : '';
+    const comment = readChatMessage(data);
     const cmd = parseChatCommand(comment);
+    const isJoin = isJoinCommand(comment);
+    chatDiagnostics.received++;
+    if (isJoin) chatDiagnostics.joinCommands++;
+    chatDiagnostics.lastMessage = { username, comment: comment.slice(0, 80), isJoin, timestamp: Date.now() };
+    console.log(`[TikTok chat] @${username}: ${JSON.stringify(comment.slice(0, 80))} -> ${isJoin ? 'KATILIM' : 'sohbet'} (${sseClients.size} ekran)`);
     const event: StreamEventPayload = {
       id: makeId(),
       source: 'tiktok',
@@ -430,15 +479,24 @@ app.post('/api/tiktok/connect', async (req: Request, res: Response) => {
   });
 
   connection.on(WebcastEvent.GIFT, (data) => {
+    if (activeConnection !== connection) return;
+    const giftId = String(data.giftId || data.gift?.id || '');
+    const rawGiftName = data.gift?.name || data.extendedGiftInfo?.name;
+    const rose = isRoseGift({ giftId, giftName: rawGiftName });
+    const giftName = rose ? 'Rose' : rawGiftName || 'Hediye';
+    const username = data.user?.displayId || data.user?.nickname || 'hediye_gonderen';
+    const avatarUrl = extractAvatarUrl(data.user);
+    // Join immediately; streak gifts report their final count only when the combo ends.
+    broadcastSse('game_event', {
+        id: makeId(), source: 'tiktok', username, avatarUrl,
+        action: 'chat_heavy', label: 'Hediye ile katıldı', giftJoin: true, timestamp: Date.now(),
+    } satisfies StreamEventPayload);
     const giftType = data.gift?.type ?? 0;
     const repeatEnd = Boolean(data.repeatEnd);
     if (giftType === 1 && !repeatEnd) {
       return;
     }
 
-    const username = data.user?.displayId || data.user?.nickname || 'hediye_gonderen';
-    const avatarUrl = extractAvatarUrl(data.user);
-    const giftName = data.gift?.name || data.extendedGiftInfo?.name || 'Hediye';
     const repeatCount = typeof data.repeatCount === 'number' ? Math.max(1, data.repeatCount) : 1;
     const diamondUnit = typeof data.gift?.diamondCount === 'number'
       ? data.gift.diamondCount
@@ -454,6 +512,7 @@ app.post('/api/tiktok/connect', async (req: Request, res: Response) => {
       action: mapped.action,
       label: repeatCount > 1 ? `${mapped.label} x${repeatCount}` : mapped.label,
       giftName,
+      giftId,
       amount: repeatCount,
       diamonds: totalDiamonds,
       timestamp: Date.now(),
@@ -522,11 +581,16 @@ app.post('/api/tiktok/simulate', (req: Request, res: Response) => {
 });
 
 async function startServer(): Promise<void> {
-  const isProd = process.env.NODE_ENV === 'production';
+  const httpServer = createHttpServer(app);
+  const isProd = process.env.NODE_ENV === 'production' || process.argv.includes('--production');
 
   if (!isProd) {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        // Share the application port instead of reserving Vite's global 24678 port.
+        ws: { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -539,9 +603,16 @@ async function startServer(): Promise<void> {
   }
 
   const port = Number(process.env.PORT) || 3000;
-  app.listen(port, '0.0.0.0', () => {
+  httpServer.on('error', (error) => {
+    console.error('HTTP sunucusu başlatılamadı:', error.message);
+    process.exit(1);
+  });
+  httpServer.listen(port, process.env.HOST || '127.0.0.1', () => {
     console.log(`Yayıncı Arenası sunucusu port ${port} üzerinde hazır.`);
   });
 }
 
-startServer();
+startServer().catch((error) => {
+  console.error('Sunucu başlatılamadı:', error);
+  process.exit(1);
+});

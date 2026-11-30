@@ -53,7 +53,7 @@ export function YouTubeMiniPlayer({
 
   return (
     <div className="pointer-events-auto relative bg-slate-950/90 border border-white/15 rounded-lg px-2.5 py-1 shadow-md overflow-hidden">
-      <div className="flex items-center justify-between gap-2 text-[10px] leading-tight">
+      <div className="flex items-center justify-between gap-2 text-[12px] leading-tight">
         <div className="flex items-center gap-1.5 min-w-0 flex-1">
           <button
             type="button"
@@ -132,7 +132,7 @@ export function YouTubeMiniPlayer({
 
         <div className="flex items-center gap-1 shrink-0">
           {music.hasSource && music.duration > 0 && (
-            <span className="font-mono text-[9px] text-slate-400 tabular-nums mr-0.5">
+            <span className="font-mono text-[11px] text-slate-400 tabular-nums mr-0.5">
               {formatTime(music.currentTime)}/{formatTime(music.duration)}
             </span>
           )}
@@ -142,7 +142,7 @@ export function YouTubeMiniPlayer({
               setSfxOpen((v) => !v);
               setUrlOpen(false);
             }}
-            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[9px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
+            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
               sfxOpen
                 ? 'bg-amber-400/20 border-amber-400/50 text-amber-200'
                 : sfxMuted || sfxVolume === 0
@@ -165,7 +165,7 @@ export function YouTubeMiniPlayer({
               setUrlOpen((v) => !v);
               setSfxOpen(false);
             }}
-            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-white/10 text-[9px] font-semibold text-slate-300 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-white/10 text-[11px] font-semibold text-slate-300 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             title="YouTube Adresi Gir"
           >
             {urlOpen ? (
@@ -181,7 +181,7 @@ export function YouTubeMiniPlayer({
       </div>
 
       {sfxOpen && (
-        <div className="mt-1.5 pt-1.5 border-t border-white/10 flex items-center gap-2 text-[10px]">
+        <div className="mt-1.5 pt-1.5 border-t border-white/10 flex items-center gap-2 text-[12px]">
           <button
             type="button"
             onClick={onToggleSfxMute}
@@ -203,7 +203,7 @@ export function YouTubeMiniPlayer({
             className="flex-1 min-w-0 accent-amber-400 cursor-pointer"
             aria-label="Oyun Ses Seviyesi"
           />
-          <span className="font-mono text-[9px] text-amber-300 tabular-nums w-7 text-right shrink-0">
+          <span className="font-mono text-[11px] text-amber-300 tabular-nums w-7 text-right shrink-0">
             %{sfxMuted ? 0 : sfxVolume}
           </span>
         </div>
@@ -218,14 +218,14 @@ export function YouTubeMiniPlayer({
               value={urlDraft}
               onChange={(e) => setUrlDraft(e.target.value)}
               placeholder="https://youtube.com/watch?v=..."
-              className="w-full bg-transparent text-[10px] text-white placeholder:text-slate-500 focus:outline-none"
+              className="w-full bg-transparent text-[12px] text-white placeholder:text-slate-500 focus:outline-none"
               autoFocus
             />
           </div>
           <button
             type="submit"
             disabled={!urlDraft.trim()}
-            className="px-2.5 py-1 rounded-md bg-emerald-400 hover:bg-emerald-300 disabled:opacity-50 text-slate-950 text-[10px] font-bold whitespace-nowrap shrink-0 cursor-pointer"
+            className="px-2.5 py-1 rounded-md bg-emerald-400 hover:bg-emerald-300 disabled:opacity-50 text-slate-950 text-[12px] font-bold whitespace-nowrap shrink-0 cursor-pointer"
           >
             Çal
           </button>

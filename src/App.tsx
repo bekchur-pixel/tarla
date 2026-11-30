@@ -1,7 +1,15 @@
+import { CombinedEngine } from './game/CombinedEngine';
+import { LiveActivityFeed, activityFromEvent, type ActivityItem } from './components/LiveActivityFeed';
+import { CombinedHud } from './components/CombinedHud';
+import { GamerVideoBackground } from './components/GamerVideoBackground';
+import { GamerEngine, type GamerSnapshot } from './game/GamerEngine';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BroadcastHud } from './components/BroadcastHud';
 import { ControlDock } from './components/ControlDock';
 import { HarvestHud } from './components/HarvestHud';
+import { CityHud } from './components/CityHud';
+import { CityEngine } from './game/CityEngine';
+import { CityRace, type CityRaceSnapshot } from './game/cityRace';
 import { ArenaEngine } from './game/ArenaEngine';
 import { HarvestEngine } from './game/HarvestEngine';
 import { useYouTubeMusic } from './hooks/useYouTubeMusic';
@@ -14,6 +22,7 @@ import type {
   RoastBanner,
   StreamEventPayload,
   TikTokConnectionStatus,
+  YouTubeLiveStatus,
 } from './types/game';
 
 const INITIAL_HUD: GameHudSnapshot = {
@@ -57,15 +66,23 @@ const INITIAL_HARVEST_HUD: HarvestHudSnapshot = {
 
 export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
-  const engineRef = useRef<ArenaEngine | HarvestEngine | null>(null);
+  const broadcastFrameRef=useRef<HTMLDivElement|null>(null);
+  const engineRef = useRef<ArenaEngine | HarvestEngine | CityEngine | GamerEngine | null>(null);
 
   const [gameMode, setGameMode] = useState<GameMode>('arena');
   const [hud, setHud] = useState<GameHudSnapshot>(INITIAL_HUD);
   const [harvestHud, setHarvestHud] = useState<HarvestHudSnapshot>(INITIAL_HARVEST_HUD);
+  const [gamerHud, setGamerHud] = useState<GamerSnapshot>({ reaction: null, waiting: 0, speaking: false });
+  const [cityHud, setCityHud] = useState<CityRaceSnapshot>(() => new CityRace().snapshot());
   const [roasts, setRoasts] = useState<RoastBanner[]>([]);
   const [deathFlash, setDeathFlash] = useState<{ id: string; username: string } | null>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
   const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [activity,setActivity]=useState<ActivityItem[]>([]);
+  const recordEvent=useCallback((event:StreamEventPayload)=>{
+    const item=activityFromEvent(event);
+    if(item)setActivity(previous=>[item,...previous].slice(0,150));
+  },[]);
   const ytMusic = useYouTubeMusic();
 
   const [connection, setConnection] = useState<TikTokConnectionStatus>({
@@ -73,6 +90,8 @@ export default function App() {
     username: '',
     viewerCount: 0,
   });
+  const [youtube,setYouTube]=useState<YouTubeLiveStatus>({state:'disconnected',username:'',viewerCount:0,platform:'youtube'});
+  const liveConnection=youtube.state==='connected'?youtube:connection;
 
   const [settings, setSettings] = useState<GameSettings>({
     autoPilot: true,
@@ -85,7 +104,7 @@ export default function App() {
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const connectionRef = useRef(connection);
-  connectionRef.current = connection;
+  connectionRef.current = liveConnection;
 
   const pushRoast = useCallback((banner: RoastBanner) => {
     setRoasts((prev) => [banner, ...prev].slice(0, 2));
@@ -110,6 +129,29 @@ export default function App() {
     setWebglError(null);
     setRoasts([]);
     setDeathFlash(null);
+
+    if ((gameMode === 'combined' || gameMode === 'combined_v2')) {
+      const engine = new CombinedEngine(container, {onHudUpdate:setHarvestHud,onGamerUpdate:setGamerHud,onRoast:pushRoast,onWebGlError:setWebglError},gameMode==='combined_v2'?'v2':'classic');
+      engine.updateSettings(settingsRef.current);engine.setLiveStatus(connectionRef.current);engineRef.current=engine;
+      return()=>{engine.dispose();engineRef.current=null;};
+    }
+    if ((gameMode === 'gamer' || gameMode === 'gamer_v2')) {
+      const engine = new GamerEngine(container, { onHudUpdate: setGamerHud, onWebGlError: setWebglError }, gameMode === 'gamer_v2' ? 'v2' : 'classic');
+      engine.updateSettings(settingsRef.current);
+      engine.setLiveStatus(connectionRef.current);
+      engineRef.current = engine;
+      return () => { engine.dispose(); engineRef.current = null; };
+    }
+
+    if (gameMode === 'city') {
+      const engine = new CityEngine(container, {
+        onHudUpdate: setCityHud,
+        onWebGlError: setWebglError,
+      });
+      engine.updateSettings(settingsRef.current);
+      engineRef.current = engine;
+      return () => { engine.dispose(); engineRef.current = null; };
+    }
 
     if (gameMode === 'harvest') {
       const engine = new HarvestEngine(container, {
@@ -154,6 +196,15 @@ export default function App() {
   // Subscribe to backend SSE stream for live TikTok events
   useEffect(() => {
     const source = new EventSource('/api/tiktok/stream');
+    source.addEventListener('youtube_status',evt=>{
+      try {setYouTube(JSON.parse((evt as MessageEvent).data) as YouTubeLiveStatus);}catch { /* Ignore malformed status. */ }
+    });
+    source.addEventListener('activity',evt=>{
+      try {
+        const item=JSON.parse((evt as MessageEvent).data) as ActivityItem;
+        setActivity(previous=>[item,...previous].slice(0,150));
+      }catch { /* Ignore malformed activity. */ }
+    });
 
     source.addEventListener('status', (evt) => {
       try {
@@ -167,6 +218,8 @@ export default function App() {
     source.addEventListener('game_event', (evt) => {
       try {
         const payload = JSON.parse((evt as MessageEvent).data) as StreamEventPayload;
+        recordEvent(payload);
+        if (payload.giftJoin && !(engineRef.current instanceof HarvestEngine)) return;
         engineRef.current?.handleStreamEvent(payload);
       } catch {
         // Ignore malformed game event
@@ -180,8 +233,8 @@ export default function App() {
 
   // Sync live connection / viewer count with 3D engine for adaptive bot spawning
   useEffect(() => {
-    engineRef.current?.setLiveStatus(connection);
-  }, [connection]);
+    engineRef.current?.setLiveStatus(liveConnection);
+  }, [liveConnection]);
 
   // Keyboard shortcut 'H' to hide/show bottom control dock
   useEffect(() => {
@@ -248,12 +301,13 @@ export default function App() {
         username,
         action,
         label,
-        giftName: action === 'troll_army' ? 'Gül' : undefined,
-        detail: action === 'chat_command' ? 'Yayıncı yine kaçıyor lol' : undefined,
+        giftName: action === 'random_gift' && (label === 'Çay'||label === 'Rosa') ? label : action === 'troll_army' ? 'Gül' : undefined,
+        detail: action === 'chat_command' ? label : undefined,
         amount: amount ?? (action === 'like_wave' ? 20 : 1),
         timestamp: Date.now(),
       };
       engineRef.current?.handleStreamEvent(payload);
+      recordEvent(payload);
     },
     [],
   );
@@ -266,12 +320,18 @@ export default function App() {
     <main className="relative w-screen h-screen bg-slate-950 flex items-center justify-center overflow-hidden">
       {/* Arena Frame: Centered 9:16 TikTok vertical frame (default) or full 16:9 viewport */}
       <div
+        ref={broadcastFrameRef}
         className={
-          settings.tiktokVerticalFrame
+          (gameMode === 'combined' || gameMode === 'combined_v2')
+            ? settings.combinedLayout==='wide'?'broadcast-frame relative w-[min(100vw,177.7778vh)] aspect-video overflow-hidden bg-slate-950':'broadcast-frame relative h-[min(96vh,960px)] aspect-[9/16] max-w-full overflow-hidden bg-slate-950'
+            : (gameMode === 'gamer' || gameMode === 'gamer_v2')
+            ? settings.gamerLayout === 'side' ? 'relative h-[90vh] aspect-[8/9] max-w-[96vw] overflow-hidden' : settings.gamerLayout === 'full' ? 'relative w-[min(1200px,96vw)] aspect-video max-h-[90vh] overflow-hidden' : 'relative w-[min(1440px,96vw)] aspect-[32/9] max-h-[80vh] overflow-hidden'
+            : settings.tiktokVerticalFrame
             ? 'relative h-[min(96vh,900px)] aspect-[9/16] max-w-full rounded-2xl overflow-hidden border-2 border-white/20 shadow-2xl bg-sky-300'
             : 'relative w-full h-full overflow-hidden bg-sky-300'
         }
       >
+        {((gameMode === 'gamer' || gameMode === 'gamer_v2') || (gameMode === 'combined' || gameMode === 'combined_v2')) && settings.gamerBackgroundVideo && <div className={(gameMode === 'combined' || gameMode === 'combined_v2')?(settings.combinedLayout==='wide'?'absolute right-0 top-0 h-[42%] w-[28%]':'absolute inset-x-0 top-0 h-[32%]'):'absolute inset-0'} style={{containerType:'size'}}><GamerVideoBackground videoId={settings.gamerBackgroundVideo}/></div>}
         {/* Dedicated WebGL Mount Container */}
         <div ref={mountRef} className="absolute inset-0 w-full h-full" />
 
@@ -287,7 +347,15 @@ export default function App() {
         )}
 
         {/* Top Broadcast HUD, Action Hints & Roast Feed */}
-        {gameMode === 'harvest' ? (
+        {(gameMode === 'combined' || gameMode === 'combined_v2') ? <CombinedHud farm={harvestHud} gamer={gamerHud} wide={settings.combinedLayout==='wide'} youtube={youtube}/> : (gameMode === 'gamer' || gameMode === 'gamer_v2') ? null : gameMode === 'city' ? (
+          <CityHud
+            hud={cityHud} connection={connection} music={ytMusic.music}
+            sfxVolume={settings.sfxVolume} sfxMuted={settings.muted}
+            onSetSfxVolume={(volume) => handleUpdateSettings({ sfxVolume: volume, muted: volume === 0 })}
+            onToggleSfxMute={() => handleUpdateSettings({ muted: !settings.muted })}
+            onLoadMusic={ytMusic.loadUrl} onToggleMusicPlay={ytMusic.togglePlay}
+          />
+        ) : gameMode === 'harvest' ? (
           <HarvestHud
             hud={harvestHud}
             connection={connection}
@@ -332,8 +400,11 @@ export default function App() {
         )}
       </div>
 
+      {settings.combinedLayout!=='wide'&&((gameMode==='combined'||gameMode==='combined_v2')||(gameMode!=='gamer'&&gameMode!=='gamer_v2'&&settings.tiktokVerticalFrame))&&<LiveActivityFeed items={activity} connection={liveConnection} onClear={()=>setActivity([])}/>}
       {/* Collapsible Left Control Dock */}
       <ControlDock
+        onBroadcastFullscreen={()=>{setDockCollapsed(true);void broadcastFrameRef.current?.requestFullscreen().catch(()=>{});}}
+        youtube={youtube}
         collapsed={dockCollapsed}
         onToggleCollapse={() => setDockCollapsed((v) => !v)}
         gameMode={gameMode}
@@ -351,6 +422,24 @@ export default function App() {
         onSimulate={handleSimulate}
         onUpdateSettings={handleUpdateSettings}
         onResetGame={handleResetGame}
+        onStartFlock={() => {
+          if (engineRef.current instanceof HarvestEngine) {
+            if (!harvestHud.farmerCount) handleSimulate('chat_heavy', 'Tavuk testi', 'emre.yldz48');
+            engineRef.current.startChickenFlock();
+          }
+        }}
+        onStartChicken={() => {
+          if (engineRef.current instanceof HarvestEngine) {
+            if (!harvestHud.farmerCount) handleSimulate('chat_heavy', 'Tavuk test çiftçisi', 'emre.yldz48');
+            engineRef.current.startGoldenChicken();
+          }
+        }}
+        onStartTractor={() => {
+          if (engineRef.current instanceof HarvestEngine) {
+            if (!harvestHud.farmerCount) handleSimulate('chat_heavy', 'Traktör test çiftçisi', 'emre.yldz48');
+            engineRef.current.startCrazyTractor();
+          }
+        }}
       />
 
       {/* Persistent YouTube Audio Player Host (non-occluded for browser audio; expands briefly if autoplay requires tap) */}

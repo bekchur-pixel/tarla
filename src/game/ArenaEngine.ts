@@ -1,3 +1,4 @@
+import { SIMULATED_NAMES } from './simulatedNames';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type {
@@ -1111,14 +1112,7 @@ export class ArenaEngine {
       this.passiveWaveAccum += dt;
       if (this.passiveWaveAccum >= botInterval && this.enemies.length < maxAmbientEnemies) {
         this.passiveWaveAccum = 0;
-        const botNames = [
-          'bot_kebap',
-          'gezen_trol',
-          'hayalet_bot',
-          'ayran_avcisi',
-          'sim_trol',
-          'gece_botu',
-        ];
+        const botNames = SIMULATED_NAMES;
         const spawnCount = !hasLiveViewers && this.enemies.length < 5 ? 2 : 1;
         for (let b = 0; b < spawnCount; b++) {
           this.ambientBotIndex += 1;

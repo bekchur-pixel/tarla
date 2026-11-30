@@ -1,3 +1,8 @@
+import { CombinedSimulator } from './CombinedSimulator';
+import { YouTubeLivePanel } from './YouTubeLivePanel';
+import { GamerSimulator } from './GamerSimulator';
+import { SIMULATED_NAMES } from '../game/simulatedNames';
+import { FARM_ANNOUNCEMENTS } from './useFarmWelcome';
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   Bot,
@@ -21,15 +26,19 @@ import type {
   GameSettings,
   TikTokConnectionStatus,
   YouTubeMusicState,
+  YouTubeLiveStatus,
 } from '../types/game';
 import { TikTokGiftIcon } from './TikTokIcons';
+import { CitySimulator } from './CitySimulator';
 
 interface ControlDockProps {
+  onBroadcastFullscreen:()=>void;
   collapsed: boolean;
   onToggleCollapse: () => void;
   gameMode: GameMode;
   onSwitchGameMode: (mode: GameMode) => void;
   connection: TikTokConnectionStatus;
+  youtube:YouTubeLiveStatus;
   settings: GameSettings;
   music: YouTubeMusicState;
   onLoadMusic: (url: string) => boolean;
@@ -47,27 +56,25 @@ interface ControlDockProps {
   ) => void;
   onUpdateSettings: (patch: Partial<GameSettings>) => void;
   onResetGame: () => void;
+  onStartChicken: () => void;
+  onStartTractor: () => void;
+  onStartFlock: () => void;
 }
 
-const FAKE_VIEWERS = [
-  'kebap_ustasi',
-  'gece_trolu',
-  'ayran_sever',
-  'chat_krali',
-  'ban_avcisi',
-  'terlik_99',
-];
+const FAKE_VIEWERS = SIMULATED_NAMES;
 
 function randomViewer(): string {
   return FAKE_VIEWERS[Math.floor(Math.random() * FAKE_VIEWERS.length)];
 }
 
 export function ControlDock({
+  onBroadcastFullscreen,
   collapsed,
   onToggleCollapse,
   gameMode,
   onSwitchGameMode,
   connection,
+  youtube,
   settings,
   music,
   onLoadMusic,
@@ -80,8 +87,11 @@ export function ControlDock({
   onSimulate,
   onUpdateSettings,
   onResetGame,
+  onStartChicken,
+  onStartTractor,
+  onStartFlock,
 }: ControlDockProps) {
-  const [tab, setTab] = useState<'sim' | 'tiktok' | 'music'>('sim');
+  const [tab, setTab] = useState<'sim' | 'tiktok' | 'youtube' | 'music'>('sim');
   const [usernameInput, setUsernameInput] = useState(connection.username || '');
   const [musicUrlInput, setMusicUrlInput] = useState(music.sourceUrl || '');
   const [submitting, setSubmitting] = useState(false);
@@ -151,10 +161,16 @@ export function ControlDock({
             <Wheat className="w-3.5 h-3.5 shrink-0" />
             Tarla Sürme
           </button>
+          <button type="button" onClick={() => onSwitchGameMode('city')} className={`col-span-2 rounded-lg px-2 py-2 text-xs font-bold cursor-pointer ${gameMode === 'city' ? 'bg-cyan-300 text-slate-950' : 'bg-slate-800 text-cyan-200 hover:bg-slate-700'}`}>📍 Memleket Meydanı</button>
+          <button type="button" onClick={() => onSwitchGameMode('gamer')} className={'col-span-2 rounded-lg px-2 py-2 text-xs font-bold cursor-pointer ' + (gameMode === 'gamer' ? 'bg-violet-500 text-white' : 'bg-slate-800 text-violet-200 hover:bg-slate-700')}>🎮 Oyuncu Karakteri</button>
+          <button type="button" onClick={() => {onUpdateSettings({gamerLayout:'full'});onSwitchGameMode('gamer_v2');}} className={'col-span-2 rounded-lg px-2 py-2 text-xs font-bold cursor-pointer ' + (gameMode === 'gamer_v2' ? 'bg-cyan-600 text-white' : 'bg-slate-800 text-cyan-100 hover:bg-slate-700')}>Karakter V2 · Yayıncı</button>
+          <button type="button" onClick={()=>{onUpdateSettings({combinedLayout:'vertical'});onSwitchGameMode('combined');}} className={'col-span-2 rounded-lg px-2 py-2 text-xs font-bold cursor-pointer '+(gameMode==='combined'?'bg-gradient-to-r from-violet-600 to-amber-600 text-white':'bg-slate-800 text-amber-100')}>🎮🌾 Karakter + Tarla · Dikey</button>
+          <button type="button" onClick={()=>{onUpdateSettings({combinedLayout:'vertical'});onSwitchGameMode('combined_v2');}} className={'col-span-2 rounded-lg px-2 py-2 text-xs font-bold cursor-pointer '+(gameMode==='combined_v2'?'bg-gradient-to-r from-cyan-600 to-emerald-600 text-white':'bg-slate-800 text-cyan-100 hover:bg-slate-700')}>Karakter + Tarla V2 · Dikey</button>
         </div>
 
         {/* Tabs */}
-        <div className="grid grid-cols-3 gap-1 bg-slate-900 p-1 rounded-xl border border-white/10">
+        <div className="grid grid-cols-2 gap-1 bg-slate-900 p-1 rounded-xl border border-white/10">
+          <button type="button" onClick={()=>{setTab('youtube');onUpdateSettings({combinedLayout:'wide'});onSwitchGameMode('combined');}} className={'cursor-pointer rounded-lg px-1.5 py-1.5 text-[11px] font-bold '+(tab==='youtube'?'bg-red-600 text-white':'text-red-300')}>YouTube Live</button>
           <button
             type="button"
             onClick={() => setTab('sim')}
@@ -168,7 +184,7 @@ export function ControlDock({
           </button>
           <button
             type="button"
-            onClick={() => setTab('tiktok')}
+            onClick={() => {setTab('tiktok');if((gameMode==='combined'||gameMode==='combined_v2'))onUpdateSettings({combinedLayout:'vertical'});}}
             className={`px-1.5 py-1.5 text-[11px] font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               tab === 'tiktok'
                 ? 'bg-sky-400 text-slate-950'
@@ -197,22 +213,22 @@ export function ControlDock({
         <div className="grid grid-cols-2 gap-1.5 pb-2 border-b border-white/10">
           <button
             type="button"
-            onClick={() => onUpdateSettings({ autoPilot: !settings.autoPilot })}
+            onClick={() => onUpdateSettings((gameMode === 'gamer' || gameMode === 'gamer_v2') ? { gamerAutoLikes: settings.gamerAutoLikes === false } : { autoPilot: !settings.autoPilot })}
             className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               settings.autoPilot
                 ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
                 : 'bg-slate-900 border-white/15 text-slate-300 hover:text-white'
             }`}
-            title="Açıkken yayıncı otomatik kaçar; WASD veya tıklama her zaman çalışır"
+            title={(gameMode === 'gamer' || gameMode === 'gamer_v2') ? 'Otomatik beğeni çağrısını aç/kapat' : 'Açıkken yayıncı otomatik kaçar; WASD veya tıklama her zaman çalışır'}
           >
             <Bot className="w-3.5 h-3.5 shrink-0" />
-            {settings.autoPilot ? 'Oto-Kaçış' : 'Manuel (WASD)'}
+            {(gameMode === 'gamer' || gameMode === 'gamer_v2') ? (settings.gamerAutoLikes === false ? 'Beğeni Çağrısı Kapalı' : 'Beğeni Çağrısı Açık') : settings.autoPilot ? 'Oto-Kaçış' : 'Manuel (WASD)'}
           </button>
 
           <button
             type="button"
             onClick={() =>
-              onUpdateSettings({ tiktokVerticalFrame: !settings.tiktokVerticalFrame })
+              onUpdateSettings((gameMode === 'combined' || gameMode === 'combined_v2') ? {combinedLayout:settings.combinedLayout==='wide'?'vertical':'wide'} : (gameMode === 'gamer' || gameMode === 'gamer_v2') ? { gamerLayout: settings.gamerLayout === 'full' ? 'half' : 'full' } : { tiktokVerticalFrame: !settings.tiktokVerticalFrame })
             }
             className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               settings.tiktokVerticalFrame
@@ -221,7 +237,7 @@ export function ControlDock({
             }`}
           >
             <MonitorSmartphone className="w-3.5 h-3.5 shrink-0" />
-            {settings.tiktokVerticalFrame ? '9:16 Dikey' : '16:9 Geniş'}
+            {(gameMode === 'combined' || gameMode === 'combined_v2') ? settings.combinedLayout==='wide'?'16:9 YouTube Yayını':'9:16 Birleşik Yayın' : (gameMode === 'gamer' || gameMode === 'gamer_v2') ? settings.gamerLayout === 'full' ? '16:9 Tam Yayın' : settings.gamerLayout === 'side' ? 'Yan Yarım' : 'Üst / Alt Yarım' : settings.tiktokVerticalFrame ? '9:16 Dikey' : '16:9 Geniş'}
           </button>
 
           <button
@@ -258,10 +274,19 @@ export function ControlDock({
           </button>
         </div>
 
+        {(gameMode==='combined'||gameMode==='combined_v2')&&settings.combinedLayout==='wide'&&<button onClick={onBroadcastFullscreen} className="mb-2 w-full cursor-pointer rounded-xl bg-red-600 px-3 py-2 text-sm font-bold text-white">Yayın ekranını tam ekran yap</button>}
         {/* Tab Content */}
         {tab === 'sim' ? (
-          gameMode === 'harvest' ? (
+          (gameMode === 'combined' || gameMode === 'combined_v2') ? <CombinedSimulator settings={settings} onUpdateSettings={onUpdateSettings} onSimulate={onSimulate} onStartChicken={onStartChicken} onStartTractor={onStartTractor} onStartFlock={onStartFlock} v2={gameMode==='combined_v2'}/> : (gameMode === 'gamer' || gameMode === 'gamer_v2') ? <GamerSimulator onSimulate={onSimulate} settings={settings} onUpdateSettings={onUpdateSettings} v2={gameMode==='gamer_v2'} /> : gameMode === 'city' ? <CitySimulator onSimulate={onSimulate} /> : gameMode === 'harvest' ? (
             <div className="flex flex-col gap-2.5">
+                <div className="grid grid-cols-2 gap-1.5" aria-label="Manuel anonslar">
+                  {Object.entries(FARM_ANNOUNCEMENTS).map(([key, announcement]) => <button key={key} type="button" onClick={() => window.dispatchEvent(new CustomEvent('farm-announcement', { detail: key }))} className="rounded-lg border border-cyan-300/50 bg-cyan-950 px-2 py-2 text-xs font-bold text-cyan-100 hover:bg-cyan-900 cursor-pointer">📣 {announcement.label}</button>)}
+                </div>
+                <button type="button" onClick={() => onSimulate('random_gift', 'Rosa', randomViewer(), 1)} className="cursor-pointer rounded-lg bg-rose-800 px-3 py-2 text-sm font-bold text-white">Rosa gönder · 6x hız</button>
+                <button type="button" onClick={() => onSimulate('random_gift', 'Çay', randomViewer(), 1)} className="rounded-lg border border-amber-200/60 bg-amber-950 px-3 py-2 text-sm font-bold text-amber-100 cursor-pointer">🍵 Çay gönder · 10x hız</button>
+                <button type="button" onClick={onStartFlock} className="rounded-lg border border-orange-200/60 bg-orange-100 px-3 py-2 text-sm font-bold text-orange-950 cursor-pointer">🐔 Tavuk Sürüsünü Kaçır (+50)</button>
+                <button type="button" onClick={onStartChicken} className="rounded-lg border border-amber-300/60 bg-amber-400 px-3 py-2 text-sm font-bold text-slate-950 hover:bg-amber-300 cursor-pointer">🐔 Altın Tavuğu Başlat</button>
+                <button type="button" onClick={onStartTractor} className="rounded-lg border border-orange-300/60 bg-orange-500 px-3 py-2 text-sm font-bold text-white hover:bg-orange-400 cursor-pointer">🚜 Deli Traktörü Başlat</button>
               <div className="flex flex-col gap-1.5">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
                   Tarla Sürme Test Komutları
@@ -500,7 +525,7 @@ export function ControlDock({
             </div>
           </div>
           )
-        ) : tab === 'tiktok' ? (
+        ) : tab === 'youtube' ? <YouTubeLivePanel status={youtube} onSwitchMode={mode=>{onUpdateSettings({combinedLayout:'wide'});onSwitchGameMode(mode);}}><details className="rounded-lg border border-white/10 p-2"><summary className="cursor-pointer text-xs font-bold text-violet-200">Tarla ve yayıncı kontrolleri / simülasyon</summary><div className="mt-2"><CombinedSimulator settings={settings} onUpdateSettings={onUpdateSettings} onSimulate={onSimulate} onStartChicken={onStartChicken} onStartTractor={onStartTractor} onStartFlock={onStartFlock} v2={gameMode==='combined_v2'}/></div></details></YouTubeLivePanel> : tab === 'tiktok' ? (
           <div className="flex flex-col gap-2.5">
             <form onSubmit={handleConnectSubmit} className="flex flex-col gap-2">
               <div className="flex items-center bg-slate-900 border border-white/15 rounded-xl px-3 py-2">
@@ -548,6 +573,10 @@ export function ControlDock({
             <div className="text-[11px] leading-relaxed text-slate-300 bg-slate-900/70 border border-white/10 rounded-xl p-2.5">
               {connection.state === 'error' && connection.errorMessage
                 ? connection.errorMessage
+                : (gameMode === 'gamer' || gameMode === 'gamer_v2')
+                    ? 'Takip ve hediyelere otomatik tepki verir. Simülatörden deneyebilir, yeşil perdeyle Live Studio içine yerleştirebilirsin.'
+                  : gameMode === 'city'
+                  ? 'Plaka veya il adı yaz: 48 / Muğla. Beğeniyle kendi karakterini hızlandır.'
                 : gameMode === 'harvest'
                   ? 'Tarla komutları (! yok): katıl (orakla gir) · Beğeni (hızlan) · Gül (sayısı kadar hız & puan)'
                   : 'Chat komutları (! gerekmez): trol (2 trol) · katıl (savaşçı robot, ölmeden tekrar yazılmaz)'}
